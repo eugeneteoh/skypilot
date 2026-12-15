@@ -165,6 +165,7 @@ SSH = clouds.SSH
 OCI = clouds.OCI
 Paperspace = clouds.Paperspace
 PrimeIntellect = clouds.PrimeIntellect
+RunAI = clouds.RunAI
 RunPod = clouds.RunPod
 Vast = clouds.Vast
 Vsphere = clouds.Vsphere
@@ -191,6 +192,7 @@ __all__ = [
     'OCI',
     'Paperspace',
     'PrimeIntellect',
+    'RunAI',
     'RunPod',
     'Vast',
     'SCP',

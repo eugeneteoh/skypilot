@@ -30,6 +30,7 @@ from sky.clouds.oci import OCI
 from sky.clouds.paperspace import Paperspace
 from sky.clouds.pbs import PBS
 from sky.clouds.primeintellect import PrimeIntellect
+from sky.clouds.runai import RunAI
 from sky.clouds.runpod import RunPod
 from sky.clouds.scp import SCP
 from sky.clouds.seeweb import Seeweb
@@ -56,6 +57,7 @@ __all__ = [
     'SCP',
     'Slurm',
     'PBS',
+    'RunAI',
     'RunPod',
     'Shadeform',
     'Vast',
