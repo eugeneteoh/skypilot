@@ -38,13 +38,14 @@ def load_config() -> Dict[str, Any]:
 
 def _send(method: str, url: str, **kwargs: Any) -> requests.Response:
     """Sends a request, retrying when the control plane drops the connection."""
-    for attempt in range(_CONNECT_RETRIES):
+    attempts = 12 if method == 'GET' else _CONNECT_RETRIES
+    for attempt in range(attempts):
         try:
             return requests.request(method, url, timeout=60, **kwargs)
         except requests.ConnectionError:
-            if attempt == _CONNECT_RETRIES - 1:
+            if attempt == attempts - 1:
                 raise
-            time.sleep(2**attempt)
+            time.sleep(min(2**attempt, 8))
     raise AssertionError('unreachable')
 
 

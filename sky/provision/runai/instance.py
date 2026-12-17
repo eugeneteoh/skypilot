@@ -93,6 +93,18 @@ def _workspace_body(name: str, project: Dict[str, Any],
             'name': 'ssh'
         }],
     }
+    image = re.sub(r':[^/]*$', '', node_config['ImageId'].split('@')[0])
+    settings = utils.load_config()
+    credential = settings.get('image_pull_credentials', {}).get(image)
+    if credential:
+        spec['imagePullSecrets'] = [{
+            'name': credential,
+            'userCredential': True
+        }]
+    if image in settings.get('runtime_python_downloads', []):
+        # SkyPilot bootstraps its own Python before the training entrypoint.
+        spec['environmentVariables'][0]['value'] = (
+            'export UV_PYTHON_DOWNLOADS=automatic\n' + _INIT_SCRIPT)
     if node_config.get('NodePool'):
         spec['nodePools'] = [node_config['NodePool']]
     if node_config.get('Preemptible'):

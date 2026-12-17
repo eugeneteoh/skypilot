@@ -1,4 +1,7 @@
 """Tests for the Run:ai cloud and provisioner, against a fake REST API."""
+# pylint: disable=protected-access
+from unittest import mock
+
 import pytest
 
 from sky import clouds
@@ -250,3 +253,41 @@ def test_no_regions_without_config(monkeypatch, tmp_path):
                                               None) == []
     with pytest.raises(ValueError, match='Failed to list'):
         clouds.RunAI().validate_region_zone('proj', None)
+
+
+def test_private_ghcr(monkeypatch):
+    monkeypatch.setattr(
+        utils, 'load_config',
+        lambda: {'image_pull_credentials': {
+            'ghcr.io/a/b': 'personal'
+        }})
+    for name in [
+            'ghcr.io/a/b@sha256:abc', 'ghcr.io/a/b:dev',
+            'ghcr.io/a/b-other:dev', 'ubuntu:22.04'
+    ]:
+        spec = instance._workspace_body(
+            'test', _PROJECTS[0],
+            _config(ImageId=name).node_config)['spec']
+        assert spec.get('imagePullSecrets') == ([{
+            'name': 'personal',
+            'userCredential': True
+        }] if name.startswith(('ghcr.io/a/b@', 'ghcr.io/a/b:')) else None)
+
+
+def test_transient_read_failures(monkeypatch):
+    monkeypatch.setattr(utils.time, 'sleep', lambda _: None)
+    req = mock.Mock(side_effect=[utils.requests.ConnectionError()] * 6 + ['ok'])
+    monkeypatch.setattr(utils.requests, 'request', req)
+    assert utils._send('GET', 'https://test.invalid') == 'ok'
+
+
+def test_runtime_downloads(monkeypatch):
+    monkeypatch.setattr(utils, 'load_config',
+                        lambda: {'runtime_python_downloads': ['ghcr.io/a/b']})
+    for name in ['ghcr.io/a/b@sha256:abc', 'ubuntu:22.04']:
+        spec = instance._workspace_body(
+            'test', _PROJECTS[0],
+            _config(ImageId=name).node_config)['spec']
+        assert ('UV_PYTHON_DOWNLOADS=automatic'
+                in spec['environmentVariables'][0]['value']
+               ) == name.startswith('ghcr.io/')
