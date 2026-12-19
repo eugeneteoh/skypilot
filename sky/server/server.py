@@ -64,6 +64,7 @@ from sky.metrics import utils as metrics_utils
 from sky.provision import metadata_utils
 from sky.provision.kubernetes import utils as kubernetes_utils
 from sky.provision.pbs import utils as pbs_utils
+from sky.provision.runai import utils as runai_utils
 from sky.provision.slurm import utils as slurm_utils
 from sky.recipes import server as recipes_rest
 from sky.schemas.api import responses
@@ -4494,11 +4495,48 @@ async def slurm_job_ssh_proxy(websocket: fastapi.WebSocket,
                 ))
         ]
 
+    await _proxy_ssh_process(websocket, ['/bin/sh', '-c', ' '.join(ssh_cmd)],
+                             timestamps_supported, ssh_path)
+
+
+@app.websocket('/runai-ssh-proxy')
+async def runai_ssh_proxy(websocket: fastapi.WebSocket,
+                          cluster_name: str,
+                          worker: int = 0,
+                          client_version: Optional[int] = None) -> None:
+    """Keep the workspace helper and its application credentials server-side."""
+    await websocket.accept()
+    if not await _check_ssh_proxy_ws_permission(websocket, cluster_name):
+        return
+    handle = await _validate_cluster_for_ssh_proxy_ws(websocket, cluster_name,
+                                                      clouds.RunAI)
+    if handle is None:
+        return
+    info = handle.cached_cluster_info
+    # Use the same node order as the client's generated SSH config.
+    names = handle.cached_external_ips
+    project = handle.launched_resources.region
+    if (info is None or not project or not names or
+            not 0 <= worker < len(names) or
+            names[worker] not in info.instances):
+        await _close_ssh_proxy_ws(websocket, cluster_name,
+                                  'Run:ai workspace is unavailable')
+        return
+    # Only use names from the authorized cluster, never from the caller.
+    name = names[worker]
+    argv = [
+        sys.executable,
+        os.path.abspath(runai_utils.__file__), project, name
+    ]
+    await _proxy_ssh_process(websocket, argv, client_version is not None and
+                             client_version > 21, 'runai')
+
+
+async def _proxy_ssh_process(websocket: fastapi.WebSocket, argv: List[str],
+                             timestamps_supported: bool, path: str) -> None:
     loop = asyncio.get_running_loop()
-    # `/bin/sh -c` is what `asyncio.create_subprocess_shell` would run, minus
-    # the forking spawn that call carries under uvloop.
     proc = await asyncio_utils.spawn_without_fork(
-        ['/bin/sh', '-c', ' '.join(ssh_cmd)],
+        argv,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,  # Capture stderr separately for logging
@@ -4521,7 +4559,7 @@ async def slurm_job_ssh_proxy(websocket: fastapi.WebSocket,
             line = await stderr.readline()
             if not line:
                 break
-            logger.debug(f'srun stderr: {line.decode().rstrip()}')
+            logger.debug(f'{path} stderr: {line.decode().rstrip()}')
 
     # Drain stderr for the life of the session, not only under SKYPILOT_DEBUG:
     # the reader empties the OS pipe as soon as srun writes, so an unconsumed
@@ -4533,8 +4571,7 @@ async def slurm_job_ssh_proxy(websocket: fastapi.WebSocket,
     ssh_failed = False
     try:
         conn_gauge.inc()
-        metrics_utils.SKY_APISERVER_SSH_SESSIONS_TOTAL.labels(
-            path=ssh_path).inc()
+        metrics_utils.SKY_APISERVER_SSH_SESSIONS_TOTAL.labels(path=path).inc()
 
         async def write_and_drain(data: bytes) -> None:
             await stdin.write(data)
@@ -4554,7 +4591,7 @@ async def slurm_job_ssh_proxy(websocket: fastapi.WebSocket,
             timestamps_supported=timestamps_supported,
             # srun's stdio, not a port-forward: keep the two out of one
             # histogram, their latency profiles have nothing in common.
-            path=ssh_path,
+            path=path,
         )
 
     finally:
@@ -4589,13 +4626,15 @@ async def slurm_job_ssh_proxy(websocket: fastapi.WebSocket,
         loop.run_in_executor(None, _reap_srun, proc)
 
         if srun_exited:
-            logger.error('srun process exited with returncode '
+            logger.error(f'{path} process exited with returncode '
                          f'{proc.returncode} before the ssh websocket '
                          'connection was closed; its stderr is in the debug '
                          f'log. Remaining output: {str(leftover)}')
-            reason = 'SrunProcessExit'
+            reason = ('SrunProcessExit'
+                      if path != 'runai' else 'RunaiProcessExit')
         elif ssh_failed:
-            reason = 'SSHToSlurmJobDisconnected'
+            reason = ('SSHToSlurmJobDisconnected'
+                      if path != 'runai' else 'SSHToRunaiDisconnected')
         else:
             reason = 'ClientClosed'
         # Counted once per session. The early-exit branch used to increment
